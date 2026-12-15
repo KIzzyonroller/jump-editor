@@ -1,4 +1,5 @@
 #include <Geode/Geode.hpp>
+#include <Geode/modify/EditLevelLayer.hpp>
 #include <Geode/modify/LevelInfoLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
@@ -20,7 +21,13 @@ static int levelId(GJGameLevel* level) {
 }
 
 static std::string undoKeyFor(GJGameLevel* level) {
-    return fmt::format("previous-jumps-{}", levelId(level));
+    // Unuploaded created levels all report ID 0, so fall back to the name to
+    // keep their undo entries from overwriting each other.
+    int id = levelId(level);
+    if (id == 0) {
+        return fmt::format("previous-jumps-local-{}", level->m_levelName.c_str());
+    }
+    return fmt::format("previous-jumps-{}", id);
 }
 
 static void writeJumps(GJGameLevel* level, int value) {
@@ -46,7 +53,7 @@ protected:
         this->setTitle("Edit Level Jumps");
 
         auto subtitle = CCLabelBMFont::create(
-            fmt::format("{} - {} attempts", level->m_levelName, level->m_attempts.value()).c_str(),
+            fmt::format("{} - {} attempts", level->m_levelName.c_str(), level->m_attempts.value()).c_str(),
             "bigFont.fnt"
         );
         subtitle->setScale(0.35f);
@@ -169,41 +176,71 @@ public:
     }
 };
 
+// Both the downloaded-level page (LevelInfoLayer) and the created-level page
+// (EditLevelLayer) get the same button, so the construction is shared. Each
+// caller passes its own menu_selector, which has to name its own class.
+static CCMenu* makeEditJumpsMenu(CCObject* target, SEL_MenuHandler selector) {
+    auto sprite = CCSprite::createWithSpriteFrameName("GJ_plusBtn_001.png");
+    if (!sprite) {
+        log::warn("couldn't load GJ_plusBtn_001.png, skipping edit button");
+        return nullptr;
+    }
+    sprite->setScale(0.6f);
+
+    auto btn = CCMenuItemSpriteExtra::create(sprite, target, selector);
+    btn->setID("edit-jumps-button"_spr);
+    btn->setPosition(ccp(
+        btn->getScaledContentSize().width / 2.f,
+        btn->getScaledContentSize().height / 2.f
+    ));
+
+    auto menu = CCMenu::create();
+    menu->setID("jump-editor-menu"_spr);
+    menu->setContentSize(btn->getScaledContentSize());
+    menu->addChild(btn);
+
+    // Sits in the lower-left, near GD's own info button. Nudge with the two
+    // offset settings if it collides with anything on your resolution.
+    menu->setPosition(ccp(
+        30.f + Mod::get()->getSettingValue<float>("button-offset-x"),
+        70.f + Mod::get()->getSettingValue<float>("button-offset-y")
+    ));
+
+    return menu;
+}
+
+// Downloaded and official levels.
 class $modify(JumpEditLevelInfoLayer, LevelInfoLayer) {
     bool init(GJGameLevel* level, bool challenge) {
         if (!LevelInfoLayer::init(level, challenge)) return false;
         if (!level) return true;
 
-        auto sprite = CCSprite::createWithSpriteFrameName("GJ_plusBtn_001.png");
-        if (!sprite) {
-            log::warn("couldn't load GJ_plusBtn_001.png, skipping edit button");
-            return true;
+        if (auto menu = makeEditJumpsMenu(
+            this, menu_selector(JumpEditLevelInfoLayer::onEditJumps)
+        )) {
+            this->addChild(menu, 100);
         }
-        sprite->setScale(0.6f);
+        return true;
+    }
 
-        auto btn = CCMenuItemSpriteExtra::create(
-            sprite, this, menu_selector(JumpEditLevelInfoLayer::onEditJumps)
-        );
-        btn->setID("edit-jumps-button"_spr);
+    void onEditJumps(CCObject*) {
+        if (auto popup = JumpEditPopup::create(m_level)) {
+            popup->show();
+        }
+    }
+};
 
-        auto menu = CCMenu::create();
-        menu->setID("jump-editor-menu"_spr);
-        menu->setContentSize(btn->getScaledContentSize());
-        btn->setPosition(ccp(
-            btn->getScaledContentSize().width / 2.f,
-            btn->getScaledContentSize().height / 2.f
-        ));
-        menu->addChild(btn);
+// Your own created levels.
+class $modify(JumpEditEditLevelLayer, EditLevelLayer) {
+    bool init(GJGameLevel* level) {
+        if (!EditLevelLayer::init(level)) return false;
+        if (!level) return true;
 
-        // Sits in the lower-left, near GD's own info button. Nudge with the two
-        // offset settings if it collides with anything on your resolution.
-        auto win = CCDirector::sharedDirector()->getWinSize();
-        menu->setPosition(ccp(
-            30.f + Mod::get()->getSettingValue<float>("button-offset-x"),
-            70.f + Mod::get()->getSettingValue<float>("button-offset-y")
-        ));
-
-        this->addChild(menu, 100);
+        if (auto menu = makeEditJumpsMenu(
+            this, menu_selector(JumpEditEditLevelLayer::onEditJumps)
+        )) {
+            this->addChild(menu, 100);
+        }
         return true;
     }
 
