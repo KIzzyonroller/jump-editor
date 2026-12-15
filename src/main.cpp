@@ -1,5 +1,5 @@
 #include <Geode/Geode.hpp>
-#include <Geode/modify/StatsLayer.hpp>
+#include <Geode/modify/LevelInfoLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 
@@ -9,51 +9,63 @@
 
 using namespace geode::prelude;
 
-// Stat IDs are the same keys GD writes to CCGameManager.dat as GS_value/<id>.
-// 1 is total jumps. (2 is attempts, 3 completed levels, and so on.)
-static constexpr const char* kJumpsStat = "1";
-
-// Key used to stash the value we overwrote, so the popup can offer an undo.
-static constexpr const char* kUndoKey = "previous-jumps";
-
-static int currentJumps() {
-    return GameStatsManager::sharedState()->getStat(kJumpsStat);
+// Per-level play stats live on GJGameLevel as seed-obfuscated ints. The Geode
+// SeedValue wrapper handles the encoding, so these read and assign like ints.
+static int levelJumps(GJGameLevel* level) {
+    return level->m_jumps.value();
 }
 
-static void writeJumps(int value) {
-    auto gsm = GameStatsManager::sharedState();
-    Mod::get()->setSavedValue<int>(kUndoKey, gsm->getStat(kJumpsStat));
-    gsm->setStat(kJumpsStat, value);
-    // Flush CCGameManager.dat synchronously so the value survives an alt-F4.
+static int levelId(GJGameLevel* level) {
+    return level->m_levelID.value();
+}
+
+static std::string undoKeyFor(GJGameLevel* level) {
+    return fmt::format("previous-jumps-{}", levelId(level));
+}
+
+static void writeJumps(GJGameLevel* level, int value) {
+    Mod::get()->setSavedValue<int>(undoKeyFor(level), levelJumps(level));
+    level->m_jumps = value;
+    // Persist the level record, then flush the save file.
+    GameLevelManager::sharedState()->saveLevel(level);
     GameManager::sharedState()->save();
-    log::info("set jumps to {}, game reports {}", value, gsm->getStat(kJumpsStat));
+    log::info("level {}: set jumps to {}, game reports {}", levelId(level), value, levelJumps(level));
 }
 
 class JumpEditPopup : public Popup {
 protected:
+    GJGameLevel* m_level = nullptr;
     TextInput* m_input = nullptr;
     CCLabelBMFont* m_status = nullptr;
     CCMenuItemSpriteExtra* m_undoBtn = nullptr;
 
-    bool init() {
-        if (!Popup::init(300.f, 180.f)) return false;
+    bool init(GJGameLevel* level) {
+        if (!Popup::init(320.f, 200.f)) return false;
+        m_level = level;
 
-        this->setTitle("Edit Total Jumps");
+        this->setTitle("Edit Level Jumps");
+
+        auto subtitle = CCLabelBMFont::create(
+            fmt::format("{} - {} attempts", level->m_levelName, level->m_attempts.value()).c_str(),
+            "bigFont.fnt"
+        );
+        subtitle->setScale(0.35f);
+        m_mainLayer->addChildAtPosition(subtitle, Anchor::Center, ccp(0.f, 48.f));
 
         m_input = TextInput::create(220.f, "Jumps");
         m_input->setCommonFilter(CommonFilter::Uint);
         m_input->setMaxCharCount(10);
-        m_input->setString(std::to_string(currentJumps()));
+        m_input->setString(std::to_string(levelJumps(level)));
         m_input->setID("jumps-input"_spr);
-        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, ccp(0.f, 18.f));
+        m_mainLayer->addChildAtPosition(m_input, Anchor::Center, ccp(0.f, 16.f));
 
         m_status = CCLabelBMFont::create("", "goldFont.fnt");
         m_status->setScale(0.4f);
         m_status->setID("status-label"_spr);
-        m_mainLayer->addChildAtPosition(m_status, Anchor::Center, ccp(0.f, -16.f));
+        m_mainLayer->addChildAtPosition(m_status, Anchor::Center, ccp(0.f, -18.f));
 
         auto menu = CCMenu::create();
-        menu->setContentSize({260.f, 40.f});
+        menu->setContentSize({280.f, 40.f});
         menu->setLayout(RowLayout::create()->setGap(10.f));
         menu->setID("button-menu"_spr);
 
@@ -72,10 +84,10 @@ protected:
         menu->addChild(m_undoBtn);
 
         menu->updateLayout();
-        m_mainLayer->addChildAtPosition(menu, Anchor::Bottom, ccp(0.f, 32.f));
+        m_mainLayer->addChildAtPosition(menu, Anchor::Bottom, ccp(0.f, 34.f));
 
-        // Only offer undo if we've actually overwritten something before.
-        m_undoBtn->setVisible(Mod::get()->getSavedValue<int>(kUndoKey, -1) >= 0);
+        // Only offer undo if this level has been overwritten before.
+        m_undoBtn->setVisible(Mod::get()->getSavedValue<int>(undoKeyFor(level), -1) >= 0);
 
         return true;
     }
@@ -85,14 +97,12 @@ protected:
     }
 
     void commit(int value) {
-        writeJumps(value);
-        int readBack = currentJumps();
+        writeJumps(m_level, value);
+        int readBack = levelJumps(m_level);
         if (readBack == value) {
             showStatus(fmt::format("Jumps set to {}", readBack));
         } else {
-            // GD keeps a pending delta alongside the stored stat; if the number on
-            // the stats page disagrees, that's usually why. See README.
-            showStatus(fmt::format("Wrote {}, game reports {}", value, readBack));
+            showStatus(fmt::format("Wrote {}, level reports {}", value, readBack));
         }
         m_input->setString(std::to_string(readBack));
         if (m_undoBtn) m_undoBtn->setVisible(true);
@@ -123,8 +133,8 @@ protected:
             createQuickPopup(
                 "Overwrite Jumps",
                 fmt::format(
-                    "Set total jumps from <cy>{}</c> to <cg>{}</c>?\nThis overwrites your save.",
-                    currentJumps(), target
+                    "Set jumps for this level from <cy>{}</c> to <cg>{}</c>?",
+                    levelJumps(m_level), target
                 ),
                 "Cancel", "Set",
                 [this, target](FLAlertLayer*, bool confirmed) {
@@ -137,20 +147,20 @@ protected:
     }
 
     void onUndo(CCObject*) {
-        int previous = Mod::get()->getSavedValue<int>(kUndoKey, -1);
+        int previous = Mod::get()->getSavedValue<int>(undoKeyFor(m_level), -1);
         if (previous < 0) {
             showStatus("Nothing to undo");
             return;
         }
-        writeJumps(previous);
-        m_input->setString(std::to_string(currentJumps()));
-        showStatus(fmt::format("Restored {}", currentJumps()));
+        writeJumps(m_level, previous);
+        m_input->setString(std::to_string(levelJumps(m_level)));
+        showStatus(fmt::format("Restored {}", levelJumps(m_level)));
     }
 
 public:
-    static JumpEditPopup* create() {
+    static JumpEditPopup* create(GJGameLevel* level) {
         auto ret = new JumpEditPopup();
-        if (ret->init()) {
+        if (ret->init(level)) {
             ret->autorelease();
             return ret;
         }
@@ -159,21 +169,20 @@ public:
     }
 };
 
-// StatsLayer has no init() of its own - it inherits GJDropDownLayer's - so
-// customSetup() is the hook. It runs once, after the layer builds its contents.
-class $modify(JumpEditStatsLayer, StatsLayer) {
-    void customSetup() {
-        StatsLayer::customSetup();
+class $modify(JumpEditLevelInfoLayer, LevelInfoLayer) {
+    bool init(GJGameLevel* level, bool challenge) {
+        if (!LevelInfoLayer::init(level, challenge)) return false;
+        if (!level) return true;
 
         auto sprite = CCSprite::createWithSpriteFrameName("GJ_plusBtn_001.png");
         if (!sprite) {
             log::warn("couldn't load GJ_plusBtn_001.png, skipping edit button");
-            return;
+            return true;
         }
-        sprite->setScale(0.65f);
+        sprite->setScale(0.6f);
 
         auto btn = CCMenuItemSpriteExtra::create(
-            sprite, this, menu_selector(JumpEditStatsLayer::onEditJumps)
+            sprite, this, menu_selector(JumpEditLevelInfoLayer::onEditJumps)
         );
         btn->setID("edit-jumps-button"_spr);
 
@@ -186,31 +195,20 @@ class $modify(JumpEditStatsLayer, StatsLayer) {
         ));
         menu->addChild(btn);
 
-        float dx = Mod::get()->getSettingValue<float>("button-offset-x");
-        float dy = Mod::get()->getSettingValue<float>("button-offset-y");
+        // Sits in the lower-left, near GD's own info button. Nudge with the two
+        // offset settings if it collides with anything on your resolution.
+        auto win = CCDirector::sharedDirector()->getWinSize();
+        menu->setPosition(ccp(
+            30.f + Mod::get()->getSettingValue<float>("button-offset-x"),
+            70.f + Mod::get()->getSettingValue<float>("button-offset-y")
+        ));
 
-        // Anchor to the stats list box when it's there, so the button lands in
-        // the right spot at any resolution. Fall back to screen space.
-        if (m_listLayer) {
-            auto pos = m_listLayer->getPosition();
-            auto size = m_listLayer->getContentSize();
-            menu->setPosition(ccp(
-                pos.x + size.width - 8.f + dx,
-                pos.y + size.height + 12.f + dy
-            ));
-        } else {
-            auto win = CCDirector::sharedDirector()->getWinSize();
-            menu->setPosition(ccp(
-                win.width / 2.f + 180.f + dx,
-                win.height / 2.f + 110.f + dy
-            ));
-        }
-
-        m_mainLayer->addChild(menu, 100);
+        this->addChild(menu, 100);
+        return true;
     }
 
     void onEditJumps(CCObject*) {
-        if (auto popup = JumpEditPopup::create()) {
+        if (auto popup = JumpEditPopup::create(m_level)) {
             popup->show();
         }
     }
