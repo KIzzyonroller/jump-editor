@@ -25,7 +25,7 @@ static void writeJumps(int value) {
     Mod::get()->setSavedValue<int>(kUndoKey, gsm->getStat(kJumpsStat));
     gsm->setStat(kJumpsStat, value);
     // Flush CCGameManager.dat synchronously so the value survives an alt-F4.
-    GameManager::sharedState()->save(false);
+    GameManager::sharedState()->save();
     log::info("set jumps to {}, game reports {}", value, gsm->getStat(kJumpsStat));
 }
 
