@@ -1,0 +1,41 @@
+{
+	"geode": "5.11.2",
+	"gd": {
+		"win": "2.2081"
+	},
+	"version": "v1.0.0",
+	"id": "yourname.jump-counter-editor",
+	"name": "Jump Counter Editor",
+	"developer": "yourname",
+	"description": "Adds an edit button to the stats page so you can set your total jumps counter to any value.",
+	"settings": {
+		"confirm-writes": {
+			"type": "bool",
+			"name": "Confirm before saving",
+			"description": "Show a confirmation prompt before writing the new jumps value.",
+			"default": true
+		},
+		"button-offset-x": {
+			"type": "float",
+			"name": "Button X offset",
+			"description": "Horizontal nudge for the edit button, in points, relative to the top-right of the stats popup.",
+			"default": 0.0,
+			"min": -200.0,
+			"max": 200.0,
+			"control": {
+				"slider": true
+			}
+		},
+		"button-offset-y": {
+			"type": "float",
+			"name": "Button Y offset",
+			"description": "Vertical nudge for the edit button, in points, relative to the top-right of the stats popup.",
+			"default": 0.0,
+			"min": -200.0,
+			"max": 200.0,
+			"control": {
+				"slider": true
+			}
+		}
+	}
+}
