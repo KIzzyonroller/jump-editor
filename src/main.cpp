@@ -1,9 +1,11 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/EditLevelLayer.hpp>
 #include <Geode/modify/LevelInfoLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <limits>
@@ -20,18 +22,30 @@ static int levelId(GJGameLevel* level) {
     return level->m_levelID.value();
 }
 
-static std::string undoKeyFor(GJGameLevel* level) {
-    // Unuploaded created levels all report ID 0, so fall back to the name to
-    // keep their undo entries from overwriting each other.
+// Unuploaded created levels all report ID 0, so fall back to the name to keep
+// their records from overwriting each other.
+static std::string levelKey(GJGameLevel* level) {
     int id = levelId(level);
     if (id == 0) {
-        return fmt::format("previous-jumps-local-{}", level->m_levelName.c_str());
+        return fmt::format("local-{}", level->m_levelName.c_str());
     }
-    return fmt::format("previous-jumps-{}", id);
+    return fmt::format("{}", id);
+}
+
+static std::string undoKeyFor(GJGameLevel* level) {
+    return fmt::format("previous-jumps-{}", levelKey(level));
+}
+
+// The jump count this mod believes is correct for the level. PlayLayer writes
+// its own figure from a baseline that predates our edit, so we keep a shadow
+// record and re-assert it after every commit.
+static std::string targetKeyFor(GJGameLevel* level) {
+    return fmt::format("target-jumps-{}", levelKey(level));
 }
 
 static void writeJumps(GJGameLevel* level, int value) {
     Mod::get()->setSavedValue<int>(undoKeyFor(level), levelJumps(level));
+    Mod::get()->setSavedValue<int>(targetKeyFor(level), value);
     level->m_jumps = value;
     // Persist the level record, then flush the save file.
     GameLevelManager::sharedState()->saveLevel(level);
@@ -227,6 +241,57 @@ class $modify(JumpEditLevelInfoLayer, LevelInfoLayer) {
         if (auto popup = JumpEditPopup::create(m_level)) {
             popup->show();
         }
+    }
+};
+
+// PlayLayer works out the level's new jump total from a baseline captured
+// before our edit, so left alone it writes the pre-edit number back. We let it
+// run, then re-assert our own figure plus whatever this session actually added.
+class $modify(JumpEditPlayLayer, PlayLayer) {
+    void commitJumps() {
+        auto level = m_level;
+        if (!level) {
+            PlayLayer::commitJumps();
+            return;
+        }
+
+        auto targetKey = targetKeyFor(level);
+        int target = Mod::get()->getSavedValue<int>(targetKey, -1);
+
+        // Never edited by us: leave GD's behaviour completely alone.
+        if (target < 0) {
+            PlayLayer::commitJumps();
+            return;
+        }
+
+        int before = levelJumps(level);
+        int pending = m_uncommittedJumps;
+
+        PlayLayer::commitJumps();
+
+        int after = levelJumps(level);
+
+        // m_uncommittedJumps is the session's own count and is the figure we
+        // want. If it's already been consumed by the time we read it, fall back
+        // to how much the original call moved the counter.
+        int delta = pending > 0 ? pending : std::max(0, after - before);
+        int corrected = target + delta;
+
+        if (after != corrected) {
+            level->m_jumps = corrected;
+            // No GameManager::save() here - this runs on every death, and
+            // flushing the whole save file each time would cause a hitch.
+            GameLevelManager::sharedState()->saveLevel(level);
+        }
+
+        // Compound, so the next run builds on this total rather than the
+        // number originally typed in.
+        Mod::get()->setSavedValue<int>(targetKey, corrected);
+
+        log::info(
+            "commitJumps level {}: before={} pending={} after={} target={} -> {}",
+            levelKey(level), before, pending, after, target, corrected
+        );
     }
 };
 
