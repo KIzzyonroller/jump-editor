@@ -49,7 +49,7 @@ static void writeJumps(GJGameLevel* level, int value) {
     level->m_jumps = value;
     // Persist the level record, then flush the save file.
     GameLevelManager::sharedState()->saveLevel(level);
-    GameManager::sharedState()->save();
+    GameManager::sharedState()->save(false);
     log::info("level {}: set jumps to {}, game reports {}", levelId(level), value, levelJumps(level));
 }
 
